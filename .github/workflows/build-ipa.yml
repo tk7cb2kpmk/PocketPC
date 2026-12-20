@@ -1,0 +1,97 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          test -d PocketPC.xcodeproj
+
+      - name: Build unsigned Release app
+        run: |
+          set -euo pipefail
+          rm -rf build
+          xcodebuild \
+            -project PocketPC.xcodeproj \
+            -scheme PocketPC \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO \
+            clean build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/PocketPC.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Expected app bundle not found at $APP_PATH"
+            find build/DerivedData/Build/Products -maxdepth 3 || true
+            exit 1
+          fi
+
+          rm -rf build/Payload build/PocketPC.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/PocketPC.app
+
+          (
+            cd build
+            zip -qry PocketPC.ipa Payload
+          )
+
+          unzip -t build/PocketPC.ipa >/dev/null
+          ls -lh build/PocketPC.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketPC-unsigned-ipa
+          path: build/PocketPC.ipa
+          if-no-files-found: error
+          retention-days: 14
